@@ -1,0 +1,441 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>沉浸式五子棋</title>
+    <style>
+        /* --- 核心布局 --- */
+        body {
+            margin: 0;
+            padding: 0;
+            width: 100vw;
+            height: 100vh;
+            background-color: #2c2c2c; /* 深灰色背景，让视线聚焦棋盘 */
+            display: flex;
+            align-items: center; 
+            justify-content: center;
+            overflow: hidden;
+            font-family: sans-serif;
+        }
+
+        /* 棋盘容器：确保在横屏平板上能顶天立地 */
+        #game-container {
+            position: relative;
+            width: 100vw;
+            height: 100vh; /* 强制填满高度 */
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        canvas {
+            background-color: #e0b070; /* 经典榧木色 */
+            /* 阴影让棋盘更有立体感 */
+            box-shadow: 0 0 50px rgba(0,0,0,0.8); 
+            touch-action: none;
+            /* 初始隐藏，JS计算好尺寸后再显示，避免闪烁 */
+            opacity: 0; 
+            transition: opacity 0.3s ease;
+        }
+
+        /* --- 隐形交互区 --- */
+        /* 左上角全屏触发区 */
+        #fullscreen-trigger {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100px; /* 触摸区域够大，方便点击 */
+            height: 100px;
+            z-index: 100;
+            cursor: pointer;
+            /* 开发调试时可加背景色，现在设为透明 */
+            background: rgba(255, 255, 255, 0); 
+        }
+        
+        /* 为了提示用户左上角有功能，仅在初始时闪烁一下提示 */
+        #fullscreen-hint {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            color: rgba(255,255,255,0.3);
+            font-size: 12px;
+            pointer-events: none;
+            animation: fadeOut 5s forwards;
+        }
+
+        @keyframes fadeOut {
+            0% { opacity: 1; }
+            80% { opacity: 1; }
+            100% { opacity: 0; }
+        }
+
+        /* --- 悬浮UI (极简风格) --- */
+        #floating-ui {
+            position: absolute;
+            top: 20px;
+            right: 20px;
+            display: flex;
+            flex-direction: column;
+            align-items: flex-end;
+            gap: 10px;
+            pointer-events: none; /* 让点击穿透，不阻挡下棋 */
+            z-index: 50;
+        }
+
+        .status-pill {
+            background: rgba(0, 0, 0, 0.4);
+            color: rgba(255, 255, 255, 0.9);
+            padding: 8px 16px;
+            border-radius: 20px;
+            font-size: 14px;
+            backdrop-filter: blur(4px);
+            text-shadow: 0 1px 2px black;
+            transition: all 0.3s;
+        }
+
+        /* 操作按钮需要可点击 */
+        #reset-btn, #undo-btn {
+            pointer-events: auto; 
+            cursor: pointer;
+            border: 1px solid rgba(255,255,255,0.2);
+        }
+        #reset-btn:active, #undo-btn:active {
+            background: rgba(255,255,255,0.2);
+            transform: scale(0.95);
+        }
+
+        /* --- 胜利弹窗 --- */
+        #overlay {
+            position: absolute;
+            inset: 0;
+            background: rgba(0, 0, 0, 0.7);
+            display: none;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            z-index: 200;
+            backdrop-filter: blur(8px);
+        }
+        
+        #overlay h1 { color: #fff; font-size: 3rem; margin-bottom: 30px; }
+        #overlay button {
+            padding: 15px 40px;
+            font-size: 1.5rem;
+            border: none;
+            border-radius: 50px;
+            background: #e0b070;
+            color: #3e2723;
+            font-weight: bold;
+            box-shadow: 0 5px 20px rgba(224, 176, 112, 0.4);
+        }
+    </style>
+</head>
+<body>
+
+    <div id="game-container">
+        <!-- 隐形全屏触发区 -->
+        <div id="fullscreen-trigger"></div>
+        <div id="fullscreen-hint">◤ 点击此处全屏</div>
+
+        <!-- 悬浮状态栏 -->
+        <div id="floating-ui">
+            <div class="status-pill" id="turn-indicator">当前: 黑棋</div>
+            <div class="status-pill" id="undo-btn" onclick="game.undo()">悔棋</div>
+            <div class="status-pill" id="reset-btn" onclick="game.reset()">重置棋盘</div>
+        </div>
+
+        <canvas id="board"></canvas>
+
+        <div id="overlay">
+            <h1 id="winner-text">黑棋获胜!</h1>
+            <button onclick="game.reset()">再来一局</button>
+        </div>
+    </div>
+
+    <script>
+        class ImmersiveGomoku {
+            constructor() {
+                this.canvas = document.getElementById('board');
+                this.ctx = this.canvas.getContext('2d');
+                this.turnIndicator = document.getElementById('turn-indicator');
+                this.overlay = document.getElementById('overlay');
+                this.winnerText = document.getElementById('winner-text');
+                this.fullscreenTrigger = document.getElementById('fullscreen-trigger');
+
+                // 改为19路棋盘，更密，更专业
+                this.GRID_SIZE = 19; 
+                this.boardState = []; 
+                this.currentPlayer = 1; // 1:黑, 2:白
+                this.isGameOver = false;
+                this.lastMove = null;
+                this.moveHistory = [];
+
+                // 样式配置
+                this.padding = 20; // 边缘留白减小，最大化利用空间
+                this.cellSize = 0;
+
+                this.init();
+            }
+
+            init() {
+                // 初始化数组
+                for (let i = 0; i < this.GRID_SIZE; i++) {
+                    this.boardState[i] = new Array(this.GRID_SIZE).fill(0);
+                }
+
+                // 绑定全屏事件
+                this.fullscreenTrigger.addEventListener('click', () => this.toggleFullScreen());
+
+                // 绑定窗口大小改变
+                window.addEventListener('resize', () => this.resize());
+                
+                // 落子交互
+                const handleInput = (e) => {
+                    if (this.isGameOver) return;
+                    e.preventDefault();
+                    
+                    const rect = this.canvas.getBoundingClientRect();
+                    let clientX, clientY;
+                    if (e.type === 'touchstart') {
+                        clientX = e.touches[0].clientX;
+                        clientY = e.touches[0].clientY;
+                    } else {
+                        clientX = e.clientX;
+                        clientY = e.clientY;
+                    }
+                    
+                    // 只有点击在棋盘范围内才有效
+                    const x = clientX - rect.left;
+                    const y = clientY - rect.top;
+                    this.placeStone(x, y);
+                };
+
+                this.canvas.addEventListener('mousedown', handleInput);
+                this.canvas.addEventListener('touchstart', handleInput, { passive: false });
+
+                // 立即触发一次大小调整
+                this.resize();
+            }
+
+            toggleFullScreen() {
+                if (!document.fullscreenElement) {
+                    document.documentElement.requestFullscreen().catch(err => {
+                        console.log(`Error attempting to enable full-screen mode: ${err.message}`);
+                    });
+                } else {
+                    if (document.exitFullscreen) {
+                        document.exitFullscreen();
+                    }
+                }
+            }
+
+            resize() {
+                // 核心逻辑：获取窗口宽高
+                const w = window.innerWidth;
+                const h = window.innerHeight;
+                
+                // 取宽高中较小的一边，确保棋盘是正方形
+                // 为了“顶上下两条边”，我们几乎完全使用高度（如果是横屏平板）
+                const size = Math.min(w, h);
+
+                // 处理高清屏渲染
+                const dpr = window.devicePixelRatio || 1;
+                
+                // 设置CSS尺寸
+                this.canvas.style.width = size + "px";
+                this.canvas.style.height = size + "px";
+                
+                // 设置画布物理尺寸
+                this.canvas.width = size * dpr;
+                this.canvas.height = size * dpr;
+                
+                this.ctx.scale(dpr, dpr);
+
+                // 计算格子大小
+                this.cellSize = (size - 2 * this.padding) / (this.GRID_SIZE - 1);
+                
+                // 显示画布
+                this.canvas.style.opacity = 1;
+                
+                this.draw();
+            }
+
+            draw() {
+                const size = parseFloat(this.canvas.style.width);
+                this.ctx.clearRect(0, 0, size, size);
+
+                // 1. 绘制木纹质感 (简单模拟)
+                // 已经在CSS中设置了底色，这里画一些非常淡的噪点或线条增加质感（可选，为了性能保持纯色也可以，这里用纯色+线条）
+
+                // 2. 绘制网格线
+                this.ctx.beginPath();
+                this.ctx.lineWidth = 1;
+                this.ctx.strokeStyle = "#4e342e"; // 深褐色
+
+                for (let i = 0; i < this.GRID_SIZE; i++) {
+                    const pos = this.padding + i * this.cellSize;
+                    
+                    // 横线
+                    this.ctx.moveTo(this.padding, pos);
+                    this.ctx.lineTo(size - this.padding, pos);
+                    
+                    // 竖线
+                    this.ctx.moveTo(pos, this.padding);
+                    this.ctx.lineTo(pos, size - this.padding);
+                }
+                this.ctx.stroke();
+
+                // 3. 绘制星位 (19路棋盘标准星位：4, 10, 16) -> 索引是 3, 9, 15
+                const stars = [3, 9, 15];
+                this.ctx.fillStyle = "#4e342e";
+                for (let r of stars) {
+                    for (let c of stars) {
+                        this.ctx.beginPath();
+                        const x = this.padding + r * this.cellSize;
+                        const y = this.padding + c * this.cellSize;
+                        this.ctx.arc(x, y, 4, 0, Math.PI * 2);
+                        this.ctx.fill();
+                    }
+                }
+
+                // 4. 绘制棋子
+                for (let r = 0; r < this.GRID_SIZE; r++) {
+                    for (let c = 0; c < this.GRID_SIZE; c++) {
+                        if (this.boardState[r][c] !== 0) {
+                            this.drawStone(r, c, this.boardState[r][c]);
+                        }
+                    }
+                }
+
+                // 5. 高亮最后一步
+                if (this.lastMove) {
+                    const lx = this.padding + this.lastMove.r * this.cellSize;
+                    const ly = this.padding + this.lastMove.c * this.cellSize;
+                    
+                    this.ctx.beginPath();
+                    // 在棋子上画一个小红点标记
+                    this.ctx.fillStyle = "#ff3333";
+                    this.ctx.arc(lx, ly, 3, 0, Math.PI * 2);
+                    this.ctx.fill();
+                }
+            }
+
+            drawStone(r, c, player) {
+                const x = this.padding + r * this.cellSize;
+                const y = this.padding + c * this.cellSize;
+                // 棋子半径略微放大，让棋子看起来更饱满（密集）
+                const radius = this.cellSize * 0.45; 
+
+                this.ctx.beginPath();
+                this.ctx.arc(x, y, radius, 0, Math.PI * 2);
+
+                const gradient = this.ctx.createRadialGradient(
+                    x - radius/3, y - radius/3, radius/10,
+                    x, y, radius
+                );
+
+                if (player === 1) { // 黑
+                    gradient.addColorStop(0, "#555");
+                    gradient.addColorStop(1, "#000");
+                } else { // 白
+                    gradient.addColorStop(0, "#fff");
+                    gradient.addColorStop(1, "#ddd");
+                }
+
+                this.ctx.fillStyle = gradient;
+                
+                // 棋子投影
+                this.ctx.shadowColor = "rgba(0, 0, 0, 0.5)";
+                this.ctx.shadowBlur = 4;
+                this.ctx.shadowOffsetX = 2;
+                this.ctx.shadowOffsetY = 2;
+                
+                this.ctx.fill();
+                this.ctx.shadowColor = "transparent";
+            }
+
+            placeStone(clickX, clickY) {
+                const r = Math.round((clickX - this.padding) / this.cellSize);
+                const c = Math.round((clickY - this.padding) / this.cellSize);
+
+                if (r < 0 || r >= this.GRID_SIZE || c < 0 || c >= this.GRID_SIZE) return;
+                if (this.boardState[r][c] !== 0) return;
+
+                this.boardState[r][c] = this.currentPlayer;
+                this.lastMove = { r, c };
+                this.moveHistory.push({ r, c, player: this.currentPlayer });
+                
+                this.draw();
+
+                if (this.checkWin(r, c, this.currentPlayer)) {
+                    this.gameOver(this.currentPlayer);
+                    return;
+                }
+
+                this.currentPlayer = this.currentPlayer === 1 ? 2 : 1;
+                this.turnIndicator.innerText = `当前: ${this.currentPlayer === 1 ? '黑棋' : '白棋'}`;
+            }
+
+            checkWin(r, c, player) {
+                const directions = [[1, 0], [0, 1], [1, 1], [1, -1]];
+                for (let [dx, dy] of directions) {
+                    let count = 1;
+                    let i = 1;
+                    while (true) {
+                        const nr = r + dx * i, nc = c + dy * i;
+                        if (nr >= 0 && nr < this.GRID_SIZE && nc >= 0 && nc < this.GRID_SIZE && this.boardState[nr][nc] === player) count++;
+                        else break;
+                        i++;
+                    }
+                    i = 1;
+                    while (true) {
+                        const nr = r - dx * i, nc = c - dy * i;
+                        if (nr >= 0 && nr < this.GRID_SIZE && nc >= 0 && nc < this.GRID_SIZE && this.boardState[nr][nc] === player) count++;
+                        else break;
+                        i++;
+                    }
+                    if (count >= 5) return true;
+                }
+                return false;
+            }
+
+            gameOver(winner) {
+                this.isGameOver = true;
+                this.winnerText.innerText = `${winner === 1 ? '黑棋' : '白棋'} 获胜!`;
+                this.overlay.style.display = 'flex';
+            }
+
+            reset() {
+                for (let i = 0; i < this.GRID_SIZE; i++) this.boardState[i].fill(0);
+                this.currentPlayer = 1;
+                this.isGameOver = false;
+                this.lastMove = null;
+                this.moveHistory = [];
+                this.turnIndicator.innerText = "当前: 黑棋";
+                this.overlay.style.display = 'none';
+                this.draw();
+            }
+
+            undo() {
+                if (this.moveHistory.length === 0) return;
+                
+                const last = this.moveHistory.pop();
+                this.boardState[last.r][last.c] = 0;
+                this.currentPlayer = last.player;
+                this.isGameOver = false;
+                this.overlay.style.display = 'none';
+                
+                // 更新最后一步的高亮
+                this.lastMove = this.moveHistory.length > 0 ? this.moveHistory[this.moveHistory.length - 1] : null;
+                
+                this.turnIndicator.innerText = `当前: ${this.currentPlayer === 1 ? '黑棋' : '白棋'}`;
+                this.draw();
+            }
+        }
+
+        const game = new ImmersiveGomoku();
+    </script>
+</body>
+</html>
+
